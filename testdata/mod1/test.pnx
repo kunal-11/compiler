@@ -1,0 +1,16 @@
+num2 : u32 : 20;
+
+num_max : u32 = num2;
+
+main :: fn () u32 {
+	z :: 4 + 6;
+	x : u32 = 2;
+	y : u32 = 12;
+	y = x + y + z;
+	return y;
+};
+
+proc1 :: fn (a1: u32, a2: u32, a3: u64, a4: bool) u32 {
+	val := a1 + a2;
+	return val;
+};
