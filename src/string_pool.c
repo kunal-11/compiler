@@ -1,14 +1,16 @@
-internal void
-string_pool_init(StringPool *pool) {
+internal StringPool
+string_pool_init(void) {
     debug_assert(is_pow2(PAGE_SIZE), STR_LIT("string pool: page size not pow 2"));
 
-    pool->strings = array_list_init_type(StringItem);
+    StringPool pool;
+    pool.strings = array_list_init_type(StringItem);
     StringItem null_item = {0};
-    array_list_append(&pool->strings, &null_item);
+    array_list_append(&pool.strings, &null_item);
 
-    pool->buckets = platform_memory_alloc(PAGE_SIZE);
-    debug_assert(pool->buckets != 0, STR_LIT("string pool: bucket alloc failed"));
-    pool->bucket_count = PAGE_SIZE / sizeof(StringId);
+    pool.buckets = platform_memory_alloc(PAGE_SIZE * sizeof(StringId));
+    debug_assert(pool.buckets != 0, STR_LIT("string pool: bucket alloc failed"));
+    pool.bucket_count = PAGE_SIZE / sizeof(StringId);
+    return pool;
 }
 
 internal void

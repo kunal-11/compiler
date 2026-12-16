@@ -21,14 +21,22 @@ lexer_parse_word(Buffer contents, u32 begin) {
         end += 1;
     }
 
+    TokenType type = Token_Invalid;
     Buffer word = buffer_slice(contents, begin, end);
     if (buffer_eql(word, STR_LIT("fn"))) {
-        return (Token){.type = Token_KeyFn, .begin = begin, .end = end};
+        type = Token_KeyFn;
     } else if (buffer_eql(word, STR_LIT("return"))) {
-        return (Token){.type = Token_KeyReturn, .begin = begin, .end = end};
+        type = Token_KeyReturn;
+    } else if (buffer_eql(word, STR_LIT("true"))) {
+        type = Token_KeyTrue;
+    } else if (buffer_eql(word, STR_LIT("false"))) {
+        type = Token_KeyFalse;
+    } else if (buffer_eql(word, STR_LIT("undefined"))) {
+        type = Token_KeyUndefined;
     } else {
-        return (Token){.type = Token_Identifier, .begin = begin, .end = end};
+        type = Token_Identifier;
     }
+    return (Token){.type = type, .begin = begin, .end = end};
 }
 
 internal Token

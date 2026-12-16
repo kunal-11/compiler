@@ -9,6 +9,10 @@ typedef enum {
     Token_KeyFn,
     Token_KeyReturn,
 
+    Token_KeyTrue,
+    Token_KeyFalse,
+    Token_KeyUndefined,
+
     Token_OpenParen,
     Token_CloseParen,
 

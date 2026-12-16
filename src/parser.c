@@ -1,15 +1,11 @@
-#define PARSER_LOOKAHEAD 2
-
-typedef struct {
-    ArrayList collector;
-
-    Compilation *ctx;
-    File *file;
-
-    u32 file_cursor;
-    Token token[PARSER_LOOKAHEAD];
-    bool token_filled[PARSER_LOOKAHEAD];
-} ParserState;
+internal void
+parser_collector_push(ParserState *state, Buffer buf) {
+    debug_assert(state->collector.item_size == 1, STR_LIT("parser: collector not in bytes"));
+    // TODO: do a reserve and memcopy
+    for (usize i = 0; i < buf.len; i += 1) {
+        array_list_append(&state->collector, buf.bytes + i);
+    }
+}
 
 internal Token
 parser_peek_token(ParserState *state, u32 peek_i) {
@@ -127,6 +123,9 @@ parser_parse_decl(ParserState *state) {
     AstNode *type = AST_NULL;
     if (assign.type != Token_Equals && assign.type != Token_Colon) {
         type = parser_parse_expr(state, MIN_BINDING_POWER, true);
+        if (type == AST_POISON) {
+            return AST_POISON;
+        }
     }
 
     AstNodeType decl_type;
@@ -153,6 +152,9 @@ parser_parse_decl(ParserState *state) {
     }
     parser_advance_token(state);
     AstNode *value = parser_parse_expr(state, MIN_BINDING_POWER, false);
+    if (value == AST_POISON) {
+        parser_recover(state, false);
+    }
 
     Buffer name = buffer_slice(state->file->contents, identifier.begin, identifier.end);
     StringId name_id = string_pool_get_id(&state->ctx->string_pool, name);
@@ -164,54 +166,39 @@ parser_parse_decl(ParserState *state) {
     return parser_alloc_node(state, node);
 }
 
-typedef struct {
-    AstFnParam *params;
-    u32 count;
-} ParserParams;
-
-internal bool
-parser_parse_params(ParserState *state, ParserParams *out) {
-    bool result = false;
+internal AstNode *
+parser_parse_return(ParserState *state) {
+    AstNode *result = AST_POISON;
     usize collect_marker = state->collector.len;
+    Token token = parser_peek_token(state, 0);
+    parser_advance_token(state);
 
-    if (!parser_expect_token(state, Token_OpenParen)) {
-        goto cleanup;
-    }
-    while (parser_peek_token(state, 0).type != Token_CloseParen) {
-        StringId name_id = STRING_NULL;
-        if (parser_peek_token(state, 0).type == Token_Identifier &&
-            parser_peek_token(state, 1).type == Token_Colon) {
-
-            Token ident_token = parser_peek_token(state, 0);
-            parser_advance_token(state);
-            parser_advance_token(state);
-
-            Buffer name = buffer_slice(state->file->contents, ident_token.begin, ident_token.end);
-            name_id = string_pool_get_id(&state->ctx->string_pool, name);
+    while (parser_peek_token(state, 0).type != Token_Semicolon) {
+        AstNode *expr = parser_parse_expr(state, MIN_BINDING_POWER, false);
+        if (expr == AST_POISON) {
+            goto cleanup;
         }
 
-        AstFnParam *arg = arena_push_struct(&state->file->arena, AstFnParam);
-        arg->name = name_id;
-        arg->type = parser_parse_expr(state, MIN_BINDING_POWER, true);
-        array_list_append(&state->collector, &arg);
-
+        parser_collector_push(state, to_buffer(&expr));
         if (parser_peek_token(state, 0).type == Token_Comma) {
             parser_advance_token(state);
         } else {
             break;
         }
     }
-    if (!parser_expect_token(state, Token_CloseParen)) {
-        goto cleanup;
-    }
 
-    out->count = (u32)(state->collector.len - collect_marker);
-    out->params = arena_push_array(&state->file->arena, AstFnParam, out->count);
-    for (u32 i = 0; i < out->count; i += 1) {
-        AstFnParam **arg = array_list_get(&state->collector, collect_marker + i);
-        out->params[i] = *arg;
-    }
-    result = true;
+    AstRet ret;
+    usize len = state->collector.len - collect_marker;
+    ret.value_count = (u32)(len / sizeof(AstNode *));
+    ret.values = arena_push_array(&state->file->arena, AstNode *, ret.value_count);
+    memcopy((u8 *)ret.values, state->collector.bytes + collect_marker, len);
+    AstNode node = {
+        .pos = token.begin,
+        .type = Ast_Ret,
+        .ret = ret,
+    };
+    result = parser_alloc_node(state, node);
+
 cleanup:
     state->collector.len = collect_marker;
     return result;
@@ -222,8 +209,7 @@ parser_parse_statement(ParserState *state) {
     AstNode *result;
     switch (parser_peek_token(state, 0).type) {
         case Token_KeyReturn: {
-            // TODO: parse return statements
-            result = AST_POISON;
+            result = parser_parse_return(state);
         } break;
 
         case Token_Identifier:
@@ -235,17 +221,21 @@ parser_parse_statement(ParserState *state) {
 
         default: {
             result = parser_parse_expr(state, MIN_BINDING_POWER, false);
-            if (parser_peek_token(state, 0).type == Token_Equals) {
+            if (result != AST_POISON && parser_peek_token(state, 0).type == Token_Equals) {
                 Token token_eq = parser_peek_token(state, 0);
                 parser_advance_token(state);
 
                 AstNode *rhs = parser_parse_expr(state, MIN_BINDING_POWER, false);
-                AstNode assign_node = {
-                    .pos = token_eq.begin,
-                    .type = Ast_Assign,
-                    .assign = {.lhs = result, .rhs = rhs},
-                };
-                result = parser_alloc_node(state, assign_node);
+                if (rhs != AST_POISON) {
+                    AstNode assign_node = {
+                        .pos = token_eq.begin,
+                        .type = Ast_Assign,
+                        .assign = {.lhs = result, .rhs = rhs},
+                    };
+                    result = parser_alloc_node(state, assign_node);
+                } else {
+                    result = AST_POISON;
+                }
             }
         } break;
     }
@@ -275,7 +265,7 @@ parser_parse_block(ParserState *state, AstBlock *out) {
 
             default: {
                 AstNode *stmt = parser_parse_statement(state);
-                array_list_append(&state->collector, &stmt);
+                parser_collector_push(state, to_buffer(&stmt));
             } break;
         }
     }
@@ -283,14 +273,70 @@ parser_parse_block(ParserState *state, AstBlock *out) {
         goto cleanup;
     }
 
-    out->count = (u32)(state->collector.len - collect_marker);
+    usize len = state->collector.len - collect_marker;
+    out->count = (u32)(len / sizeof(AstNode *));
     out->stmts = arena_push_array(&state->file->arena, AstNode *, out->count);
-    for (u32 i = 0; i < out->count; i += 1) {
-        AstNode **stmt = array_list_get(&state->collector, collect_marker + i);
-        out->stmts[i] = *stmt;
-    }
-    result = true;
+    memcopy((u8 *)out->stmts, state->collector.bytes + collect_marker, len);
 
+    result = true;
+cleanup:
+    state->collector.len = collect_marker;
+    return result;
+}
+
+typedef struct {
+    AstFnParam *params;
+    u32 count;
+} ParserParams;
+
+internal bool
+parser_parse_params(ParserState *state, ParserParams *out) {
+    bool result = false;
+    usize collect_marker = state->collector.len;
+
+    if (!parser_expect_token(state, Token_OpenParen)) {
+        goto cleanup;
+    }
+    while (parser_peek_token(state, 0).type != Token_CloseParen) {
+        StringId name_id = STRING_NULL;
+        if (parser_peek_token(state, 0).type == Token_Identifier &&
+            parser_peek_token(state, 1).type == Token_Colon) {
+
+            Token ident_token = parser_peek_token(state, 0);
+            parser_advance_token(state);
+            parser_advance_token(state);
+
+            Buffer name = buffer_slice(state->file->contents, ident_token.begin, ident_token.end);
+            name_id = string_pool_get_id(&state->ctx->string_pool, name);
+        }
+
+        AstNode *type = parser_parse_expr(state, MIN_BINDING_POWER, true);
+        if (type == AST_POISON) {
+            // TODO: try to recover to next param
+            goto cleanup;
+        }
+        AstFnParam arg = {
+            .name = name_id,
+            .type = type,
+        };
+        parser_collector_push(state, to_buffer(&arg));
+
+        if (parser_peek_token(state, 0).type == Token_Comma) {
+            parser_advance_token(state);
+        } else {
+            break;
+        }
+    }
+    if (!parser_expect_token(state, Token_CloseParen)) {
+        goto cleanup;
+    }
+
+    usize len = state->collector.len - collect_marker;
+    out->count = (u32)(len / sizeof(AstFnParam));
+    out->params = arena_push_array(&state->file->arena, AstFnParam, out->count);
+    memcopy((u8 *)out->params, state->collector.bytes + collect_marker, len);
+
+    result = true;
 cleanup:
     state->collector.len = collect_marker;
     return result;
@@ -330,10 +376,14 @@ parser_parse_fn_type_or_lit(ParserState *state, bool is_type) {
         fn_type.rets = rets.params;
         fn_type.ret_count = rets.count;
     } else {
+        AstNode *ret_type = parser_parse_expr(state, MIN_BINDING_POWER, true);
+        if (ret_type == AST_POISON) {
+            return AST_POISON;
+        }
         fn_type.ret_count = 1;
         fn_type.rets = arena_push_struct(&state->file->arena, AstFnParam);
         fn_type.rets->name = STRING_NULL;
-        fn_type.rets->type = parser_parse_expr(state, MIN_BINDING_POWER, true);
+        fn_type.rets->type = ret_type;
     }
 
     AstNode node;
@@ -355,6 +405,68 @@ parser_parse_fn_type_or_lit(ParserState *state, bool is_type) {
         };
     }
     return parser_alloc_node(state, node);
+}
+
+// TODO: handle floats, exponents, bases etc...
+internal AstNode *
+parser_parse_numlit(ParserState *state) {
+    Token token = parser_peek_token(state, 0);
+    parser_advance_token(state);
+
+    Buffer buf = buffer_slice(state->file->contents, token.begin, token.end);
+    u64 num = 0;
+    for (usize i = 0; i < buf.len; i += 1) {
+        if (buf.bytes[i] == '_') {
+            continue;
+        }
+
+        if (buf.bytes[i] < '0' || buf.bytes[i] > '9') {
+            Message message = {
+                .file = state->file,
+                .offset = token.begin,
+                .severity = Severity_Error,
+                .type = Message_MalformedNumLit,
+            };
+            compiler_add_message(state->ctx, message);
+            return AST_POISON;
+        }
+
+        num *= 10;
+        num += buf.bytes[i] - '0';
+    }
+
+    AstNode node = {
+        .pos = token.begin,
+        .type = Ast_NumLit,
+        .num_lit = num,
+    };
+    return parser_alloc_node(state, node);
+}
+
+internal u32
+operator_binding_power(Operator op) {
+    u32 result = 0;
+    switch (op) {
+        case Op_Negate: {
+            result = 3;
+        } break;
+
+        case Op_Mul:
+        case Op_Div:
+        case Op_Mod: {
+            result = 2;
+        } break;
+
+        case Op_Add:
+        case Op_Subtract: {
+            result = 1;
+        } break;
+
+        case Op_Invalid: {
+            result = 0;
+        } break;
+    }
+    return result;
 }
 
 internal AstNode *
@@ -379,30 +491,33 @@ parser_parse_expr(ParserState *state, u32 parent_binding_pow, bool is_type) {
         } break;
 
         case Token_NumLit: {
+            result = parser_parse_numlit(state);
+        } break;
+
+        case Token_KeyFalse:
+        case Token_KeyTrue: {
             parser_advance_token(state);
-            Buffer lit_str = buffer_slice(state->file_contents, token.begin, token.end);
-            u64 num;
-            if (!parse_u64(lit_str, &num)) {
-                Message message = {
-                    .file = state->file_id,
-                    .pos = token.begin,
-                    .severity = Severity_Error,
-                    .type = Message_MalformedNumLiteral,
-                };
-                parser_add_message(state, message);
-                result = AST_POISON;
-            } else {
-                AstNode node = {
-                    .pos = token.begin,
-                    .type = Ast_NumLit,
-                    .num_lit = num,
-                };
-                result = ast_alloc_node(&state->ast, node);
-            }
+            bool value = token.type == Token_KeyTrue ? true : false;
+            AstNode node = {
+                .pos = token.begin,
+                .type = Ast_BoolLit,
+                .bool_lit = value,
+            };
+            result = parser_alloc_node(state, node);
+        } break;
+
+        case Token_KeyUndefined: {
+            parser_advance_token(state);
+            AstNode node = {
+                .pos = token.begin,
+                .type = Ast_UndefLit,
+            };
+            result = parser_alloc_node(state, node);
         } break;
 
         // prefix ops
         case Token_Minus: {
+            parser_advance_token(state);
             Operator op = Op_Invalid;
             switch (token.type) {
                 case Token_Minus: {
@@ -414,38 +529,27 @@ parser_parse_expr(ParserState *state, u32 parent_binding_pow, bool is_type) {
             }
 
             u32 binding_power = operator_binding_power(op);
-            if (binding_power <= parent_binding_pow) {
-                // ignore the operator with a message
-                Message msg = {
-                    .file = state->file_id,
-                    .pos = token.begin,
-                    .severity = Severity_Error,
-                    .type = Message_UnexpectedOperator,
-                };
-                parser_add_message(state, msg);
-                parser_advance_token(state);
-
-                result = parser_parse_expr(state, binding_power, is_type);
-            } else {
-                parser_advance_token(state);
-                AstNodeId value = parser_parse_expr(state, binding_power, is_type);
-                AstNode node = {
-                    .pos = token.begin,
-                    .type = Ast_PrefixOp,
-                    .prefix_op = {.op = op, .value = value},
-                };
-                result = ast_alloc_node(&state->ast, node);
+            AstNode *value = parser_parse_expr(state, binding_power, is_type);
+            if (value == AST_POISON) {
+                return AST_POISON;
             }
+
+            AstNode node = {
+                .pos = token.begin,
+                .type = Ast_PrefixOp,
+                .prefix_op = {.op = op, .expr = value},
+            };
+            result = parser_alloc_node(state, node);
         } break;
 
         default: {
             Message msg = {
-                .file = state->file_id,
-                .pos = state->file_cursor,
+                .file = state->file,
+                .offset = token.begin,
                 .severity = Severity_Error,
-                .type = Message_ExpectedExpression,
+                .type = Message_ExpectedExpr,
             };
-            parser_add_message(state, msg);
+            compiler_add_message(state->ctx, msg);
             return AST_POISON;
         } break;
     }
@@ -491,16 +595,20 @@ parser_parse_expr(ParserState *state, u32 parent_binding_pow, bool is_type) {
             case Op_Mul:
             case Op_Div:
             case Op_Mod: {
-                AstNodeId rhs = parser_parse_expr(state, binding_power, is_type);
+                AstNode *rhs = parser_parse_expr(state, binding_power, is_type);
+                if (rhs == AST_POISON) {
+                    return AST_POISON;
+                }
                 AstNode infix_node = {
                     .pos = op_token.begin,
                     .type = Ast_InfixOp,
                     .infix_op = {.op = op, .lhs = result, .rhs = rhs},
                 };
-                result = ast_alloc_node(&state->ast, infix_node);
+                result = parser_alloc_node(state, infix_node);
             } break;
 
-            // TODO: handle postfix ops
+                // TODO: handle postfix ops
+
             case Op_Invalid:
             case Op_Negate:
                 UNREACHABLE;
@@ -510,19 +618,34 @@ parser_parse_expr(ParserState *state, u32 parent_binding_pow, bool is_type) {
 }
 
 internal AstNode *
-parser_parse_toplevel(Compilation *ctx, File *file, u32 file_offset) {
-    ParserState state = {
-        .collector = array_list_init_type(void *),
-        .ctx = ctx,
-        .file = file,
-        .file_cursor = file_offset,
-        .token_filled = {false, false},
-    };
-    AstNode *result = parser_parse_decl(&state);
-    if (result == AST_POISON) {
-        // recover the parser
+parser_parse_toplevel(ParserState *state) {
+    if (parser_peek_token(state, 0).type == Token_Eof) {
+        return AST_NULL;
     }
 
-    debug_assert(result != NULL, STR_LIT("parser: top level null"));
+    AstNode *result = parser_parse_decl(state);
+    if (result == AST_POISON) {
+        parser_recover(state, true);
+    } else {
+        parser_expect_token(state, Token_Semicolon);
+    }
+    debug_assert(result != AST_NULL, STR_LIT("parser: top level null"));
     return result;
+}
+
+internal ParserState
+parser_state_init(Compilation *ctx, File *file) {
+    ParserState state = {
+        .ctx = ctx,
+        .file = file,
+        .file_cursor = 0,
+        .token_filled = {false, false},
+        .collector = array_list_init_type(u8),
+    };
+    return state;
+}
+
+internal void
+parser_state_deinit(ParserState *state) {
+    array_list_deinit(&state->collector);
 }

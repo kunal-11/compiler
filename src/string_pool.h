@@ -21,8 +21,8 @@ typedef struct {
 
 #define STRING_POOL_LOAD_FACTOR 1.0f
 
-internal void
-string_pool_init(StringPool *pool);
+internal StringPool
+string_pool_init(void);
 
 internal StringId
 string_pool_get_id(StringPool *pool, Buffer string);

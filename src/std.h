@@ -100,6 +100,8 @@ buffer_slice(Buffer buf, usize start, usize end);
 internal bool
 buffer_eql(Buffer buf1, Buffer buf2);
 
+#define to_buffer(val) ((Buffer){.bytes = (u8 *)(val), .len = sizeof(*(val))})
+
 // arena
 typedef struct ArenaHeader {
     // null in case of first chunk
@@ -161,44 +163,3 @@ array_list_append(ArrayList *list, void *item);
 
 internal void
 array_list_deinit(ArrayList *list);
-
-typedef struct TableChunk {
-    u8 *items;
-    usize used;
-
-    struct TableChunk *next;
-    struct TableChunk *prev;
-} TableChunk;
-
-typedef struct {
-    Arena arena;
-    TableChunk chunk_sentinel;
-    u32 chunk_len;
-
-    u16 item_size;
-    u16 item_align;
-} Table;
-
-typedef struct {
-    Table *table;
-    TableChunk *chunk;
-    u32 offset;
-} TableIterator;
-
-#define table_init_type(table, chunk_len, T)                                                      \
-    table_init(table, chunk_len, sizeof(T), __alignof__(T))
-
-internal void
-table_init(Table *table, u32 chunk_len, u16 item_size, u16 item_align);
-
-internal void *
-table_append(Table *table);
-
-internal TableIterator
-table_itr_init(Table *table);
-
-internal void *
-table_itr_next(TableIterator *itr);
-
-internal void
-table_deinit(Table *table);

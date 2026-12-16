@@ -4,6 +4,7 @@
 #include "string_pool.c"
 #include "lexer.c"
 #include "parser.c"
+#include "debug_printer.c"
 
 internal Compilation *
 compiler_init(void) {
@@ -11,7 +12,7 @@ compiler_init(void) {
     Compilation *ctx = arena_push_struct(&arena, Compilation);
     ctx->arena = arena;
     ctx->messages = array_list_init_type(Message);
-    table_init_type(&ctx->files, 1024, File);
+    ctx->string_pool = string_pool_init();
     return ctx;
 }
 
@@ -44,20 +45,20 @@ compiler_load_file(Compilation *ctx, char *path) {
         goto cleanup;
     }
 
-    file = table_append(&ctx->files);
+    file = arena_push_struct(&arena, File);
     file->arena = arena;
     file->contents = (Buffer){
         .bytes = contents,
         .len = stats.size,
     };
 
-    u32 pos = 0;
-    Token token;
-    while ((token = lexer_lex_token(file->contents, pos)).type != Token_Eof) {
-        Buffer token_str = buffer_slice(file->contents, token.begin, token.end);
-        printf("token: %.*s\n", (int)token_str.len, token_str.bytes);
-        pos = token.end;
+    ParserState state = parser_state_init(ctx, file);
+    AstNode *decl;
+    while ((decl = parser_parse_toplevel(&state)) != AST_NULL) {
+        ast_print_tree(ctx, decl, 0, true);
+        printf("\n");
     }
+    parser_state_deinit(&state);
 
 cleanup:
     if (handle != 0) {

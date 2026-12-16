@@ -10,6 +10,10 @@ main :: fn () u32 {
 	return y;
 };
 
+test :: fn(a1: dkf + *) void {
+	x :: 4;
+};
+
 proc1 :: fn (a1: u32, a2: u32, a3: u64, a4: bool) u32 {
 	val := a1 + a2;
 	return val;
