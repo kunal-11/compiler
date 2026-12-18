@@ -1,10 +1,14 @@
 internal void
 parser_collector_push(ParserState *state, Buffer buf) {
-    debug_assert(state->collector.item_size == 1, STR_LIT("parser: collector not in bytes"));
-    // TODO: do a reserve and memcopy
-    for (usize i = 0; i < buf.len; i += 1) {
-        array_list_append(&state->collector, buf.bytes + i);
-    }
+    grow_list_write(&state->collector, state->collect_len, buf);
+    state->collect_len += buf.len;
+}
+
+internal void
+parser_collector_pop(ParserState *state, Buffer buf) {
+    u8 *src = grow_list_read(&state->collector, state->collect_len - buf.len, buf.len);
+    memcopy(buf.bytes, src, buf.len);
+    state->collect_len -= buf.len;
 }
 
 internal Token
@@ -169,10 +173,11 @@ parser_parse_decl(ParserState *state) {
 internal AstNode *
 parser_parse_return(ParserState *state) {
     AstNode *result = AST_POISON;
-    usize collect_marker = state->collector.len;
+    usize collect_marker = state->collect_len;
     Token token = parser_peek_token(state, 0);
     parser_advance_token(state);
 
+    u32 expr_count = 0;
     while (parser_peek_token(state, 0).type != Token_Semicolon) {
         AstNode *expr = parser_parse_expr(state, MIN_BINDING_POWER, false);
         if (expr == AST_POISON) {
@@ -180,18 +185,20 @@ parser_parse_return(ParserState *state) {
         }
 
         parser_collector_push(state, to_buffer(&expr));
+        expr_count += 1;
         if (parser_peek_token(state, 0).type == Token_Comma) {
             parser_advance_token(state);
         } else {
             break;
         }
     }
+    AstRet ret = {
+        .values = arena_push_array(&state->file->arena, AstNode *, expr_count),
+        .value_count = expr_count,
+    };
+    parser_collector_pop(state, array_to_buffer(ret.values, expr_count));
+    debug_assert(state->collect_len == collect_marker, STR_LIT("parser: collect len invalid"));
 
-    AstRet ret;
-    usize len = state->collector.len - collect_marker;
-    ret.value_count = (u32)(len / sizeof(AstNode *));
-    ret.values = arena_push_array(&state->file->arena, AstNode *, ret.value_count);
-    memcopy((u8 *)ret.values, state->collector.bytes + collect_marker, len);
     AstNode node = {
         .pos = token.begin,
         .type = Ast_Ret,
@@ -200,7 +207,7 @@ parser_parse_return(ParserState *state) {
     result = parser_alloc_node(state, node);
 
 cleanup:
-    state->collector.len = collect_marker;
+    state->collect_len = collect_marker;
     return result;
 }
 
@@ -250,12 +257,13 @@ parser_parse_statement(ParserState *state) {
 internal bool
 parser_parse_block(ParserState *state, AstBlock *out) {
     bool result = false;
-    usize collect_marker = state->collector.len;
+    usize collect_marker = state->collect_len;
 
+    bool block_end = false;
+    u32 stmt_count = 0;
     if (!parser_expect_token(state, Token_OpenBrace)) {
         goto cleanup;
     }
-    bool block_end = false;
     while (!block_end) {
         switch (parser_peek_token(state, 0).type) {
             case Token_CloseBrace:
@@ -266,6 +274,7 @@ parser_parse_block(ParserState *state, AstBlock *out) {
             default: {
                 AstNode *stmt = parser_parse_statement(state);
                 parser_collector_push(state, to_buffer(&stmt));
+                stmt_count += 1;
             } break;
         }
     }
@@ -273,14 +282,14 @@ parser_parse_block(ParserState *state, AstBlock *out) {
         goto cleanup;
     }
 
-    usize len = state->collector.len - collect_marker;
-    out->count = (u32)(len / sizeof(AstNode *));
-    out->stmts = arena_push_array(&state->file->arena, AstNode *, out->count);
-    memcopy((u8 *)out->stmts, state->collector.bytes + collect_marker, len);
+    out->stmts = arena_push_array(&state->file->arena, AstNode *, stmt_count);
+    out->count = stmt_count;
+    parser_collector_pop(state, array_to_buffer(out->stmts, out->count));
+    debug_assert(state->collect_len == collect_marker, STR_LIT("parser: collect len invalid"));
 
     result = true;
 cleanup:
-    state->collector.len = collect_marker;
+    state->collect_len = collect_marker;
     return result;
 }
 
@@ -292,8 +301,9 @@ typedef struct {
 internal bool
 parser_parse_params(ParserState *state, ParserParams *out) {
     bool result = false;
-    usize collect_marker = state->collector.len;
+    usize collect_marker = state->collect_len;
 
+    u32 param_count = 0;
     if (!parser_expect_token(state, Token_OpenParen)) {
         goto cleanup;
     }
@@ -315,11 +325,12 @@ parser_parse_params(ParserState *state, ParserParams *out) {
             // TODO: try to recover to next param
             goto cleanup;
         }
-        AstFnParam arg = {
+        AstFnParam param = {
             .name = name_id,
             .type = type,
         };
-        parser_collector_push(state, to_buffer(&arg));
+        parser_collector_push(state, to_buffer(&param));
+        param_count += 1;
 
         if (parser_peek_token(state, 0).type == Token_Comma) {
             parser_advance_token(state);
@@ -331,14 +342,14 @@ parser_parse_params(ParserState *state, ParserParams *out) {
         goto cleanup;
     }
 
-    usize len = state->collector.len - collect_marker;
-    out->count = (u32)(len / sizeof(AstFnParam));
-    out->params = arena_push_array(&state->file->arena, AstFnParam, out->count);
-    memcopy((u8 *)out->params, state->collector.bytes + collect_marker, len);
+    out->params = arena_push_array(&state->file->arena, AstFnParam, param_count);
+    out->count = param_count;
+    parser_collector_pop(state, array_to_buffer(out->params, param_count));
+    debug_assert(state->collect_len == collect_marker, STR_LIT("parser: collect len invalid"));
 
     result = true;
 cleanup:
-    state->collector.len = collect_marker;
+    state->collect_len = collect_marker;
     return result;
 }
 
@@ -640,12 +651,11 @@ parser_state_init(Compilation *ctx, File *file) {
         .file = file,
         .file_cursor = 0,
         .token_filled = {false, false},
-        .collector = array_list_init_type(u8),
     };
     return state;
 }
 
 internal void
 parser_state_deinit(ParserState *state) {
-    array_list_deinit(&state->collector);
+    grow_list_deinit(&state->collector);
 }

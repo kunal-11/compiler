@@ -145,64 +145,48 @@ flusher_flush(Flusher flusher) {
     flusher.arena->used = flusher.used;
 }
 
-// array list
-internal ArrayList
-array_list_init(u16 item_size) {
-    debug_assert(item_size > 0 && item_size <= PAGE_SIZE, STR_LIT("arraylist: item size invalid"));
+// growable list
+internal void
+grow_list_resize(GrowList *list, usize cap) {
+    if (cap > list->cap) {
+        cap = align_up(cap, PAGE_SIZE);
+        u8 *bytes = platform_memory_alloc(cap);
+        debug_assert(bytes != 0, STR_LIT("growlist: page alloc failed"));
+        memcopy(bytes, list->bytes, list->cap);
 
-    ArrayList list;
-    u8 *bytes = platform_memory_alloc(PAGE_SIZE);
-    debug_assert(bytes != 0, STR_LIT("arraylist: page alloc failed"));
-
-    list.bytes = bytes;
-    list.len = 0;
-    list.max_len = PAGE_SIZE / item_size;
-    list.item_size = item_size;
-    return list;
+        if (list->bytes != 0) {
+            if (!platform_memory_free(list->bytes, list->cap)) {
+                debug_log_error(STR_LIT("growlist: free page failed"));
+            }
+        }
+        list->bytes = bytes;
+        list->cap = cap;
+    }
 }
 
 internal void
-array_list_deinit(ArrayList *list) {
+grow_list_deinit(GrowList *list) {
     if (list->bytes != 0) {
-        if (!platform_memory_free(list->bytes, list->max_len * list->item_size)) {
-            debug_log_error(STR_LIT("arraylist: free page failed"));
+        if (!platform_memory_free(list->bytes, list->cap)) {
+            debug_log_error(STR_LIT("growlist: free page failed"));
         }
-        *list = (ArrayList){0};
-    } else {
-        debug_log_info(STR_LIT("arraylist: double free"));
+        *list = (GrowList){0};
     }
 }
 
 internal void *
-array_list_get(ArrayList *list, usize idx) {
-    debug_assert(idx < list->len, STR_LIT("arraylist: get OOB"));
-    return list->bytes + idx * list->item_size;
+grow_list_read(GrowList *list, usize offset, usize len) {
+    debug_assert(checked_add(offset, len) <= list->cap, STR_LIT("growlist: get OOB"));
+    return list->bytes + offset;
 }
 
 internal void
-array_list_grow(ArrayList *list) {
-    debug_assert(list->bytes != 0, STR_LIT("arraylist: grow freed list"));
-    usize new_len = checked_mul(list->max_len, 2);
-    u8 *bytes = platform_memory_alloc(checked_mul(new_len, list->item_size));
-    debug_assert(bytes != 0, STR_LIT("arraylist: page alloc failed"));
-
-    memcopy(bytes, list->bytes, list->len * list->item_size);
-    if (!platform_memory_free(list->bytes, list->max_len * list->item_size)) {
-        debug_log_error(STR_LIT("arraylist: free page failed"));
+grow_list_write(GrowList *list, usize offset, Buffer buf) {
+    usize write_end = checked_add(offset, buf.len);
+    if (write_end > list->cap) {
+        usize new_cap = MAX(write_end, checked_mul(list->cap, 2));
+        grow_list_resize(list, new_cap);
     }
-    list->bytes = bytes;
-    list->max_len = new_len;
-}
-
-internal void
-array_list_append(ArrayList *list, void *item) {
-    debug_assert(list->bytes != 0, STR_LIT("arraylist: append to freed list"));
-    if (list->len >= list->max_len) {
-        array_list_grow(list);
-    }
-    debug_assert(list->len < list->max_len, STR_LIT("arraylist: grow invalid"));
-
-    void *result = list->bytes + list->len * list->item_size;
-    memcopy(result, item, list->item_size);
-    list->len += 1;
+    debug_assert(write_end <= list->cap, STR_LIT("growlist: resize failed"));
+    memcopy(list->bytes + offset, buf.bytes, buf.len);
 }

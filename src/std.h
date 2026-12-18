@@ -102,6 +102,9 @@ buffer_eql(Buffer buf1, Buffer buf2);
 
 #define to_buffer(val) ((Buffer){.bytes = (u8 *)(val), .len = sizeof(*(val))})
 
+#define array_to_buffer(val, count)                                                               \
+    ((Buffer){.bytes = (u8 *)(val), .len = checked_mul(sizeof(*(val)), count)})
+
 // arena
 typedef struct ArenaHeader {
     // null in case of first chunk
@@ -141,25 +144,29 @@ flusher_init(Arena *arena);
 internal void
 flusher_flush(Flusher flusher);
 
-// arraylist
+// growable list
+// new memory is zero, cap is page aligned
+// write may auto resize if needed
+// resize may invalidate pointers
 typedef struct {
     u8 *bytes;
-    usize len;
-    usize max_len;
+    usize cap;
+} GrowList;
 
-    u16 item_size;
-} ArrayList;
+#define grow_list_get(list, idx, type)                                                            \
+    ((type *)grow_list_read(list, checked_mul(sizeof(type), idx), sizeof(type)))
 
-#define array_list_init_type(T) array_list_init(sizeof(T))
+#define grow_list_set(list, idx, val)                                                             \
+    grow_list_write(list, checked_mul(sizeof(*(val)), idx), to_buffer(val))
 
-internal ArrayList
-array_list_init(u16 item_size);
+internal void
+grow_list_resize(GrowList *list, usize cap);
 
 internal void *
-array_list_get(ArrayList *list, usize idx);
+grow_list_read(GrowList *list, usize offset, usize len);
 
 internal void
-array_list_append(ArrayList *list, void *item);
+grow_list_write(GrowList *list, usize offset, Buffer buf);
 
 internal void
-array_list_deinit(ArrayList *list);
+grow_list_deinit(GrowList *list);

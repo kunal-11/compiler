@@ -120,7 +120,8 @@ ast_print_tree(Compilation *ctx, AstNode *node, u32 prefix_len, bool is_last) {
         case Ast_Ret: {
             printf("return\n");
             for (u32 i = 0; i < node->ret.value_count; i += 1) {
-                ast_print_tree(ctx, node->ret.values[i], child_prefix_len, true);
+                ast_print_tree(ctx, node->ret.values[i], child_prefix_len,
+                               i == node->ret.value_count - 1);
             }
         } break;
 

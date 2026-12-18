@@ -2,27 +2,34 @@
 
 #include "std.c"
 #include "string_pool.c"
+#include "type_pool.c"
 #include "lexer.c"
 #include "parser.c"
+#include "namespace.c"
+
+#if BUILD_DEBUG
 #include "debug_printer.c"
+#endif
 
 internal Compilation *
 compiler_init(void) {
     Arena arena = {0};
     Compilation *ctx = arena_push_struct(&arena, Compilation);
-    ctx->arena = arena;
-    ctx->messages = array_list_init_type(Message);
-    ctx->string_pool = string_pool_init();
+    *ctx = (Compilation){
+        .arena = arena,
+        .string_pool = string_pool_init(),
+    };
     return ctx;
 }
 
 internal void
 compiler_add_message(Compilation *ctx, Message msg) {
-    array_list_append(&ctx->messages, &msg);
+    grow_list_set(&ctx->messages, ctx->message_count, &msg);
+    ctx->message_count += 1;
 }
 
 internal File *
-compiler_load_file(Compilation *ctx, char *path) {
+compiler_load_file(Compilation *ctx, Namespace *ns, char *path) {
     File *file = 0;
     PlatformFile *handle = 0;
     if (platform_file_open(path, &handle) != FileError_Success) {
@@ -55,8 +62,27 @@ compiler_load_file(Compilation *ctx, char *path) {
     ParserState state = parser_state_init(ctx, file);
     AstNode *decl;
     while ((decl = parser_parse_toplevel(&state)) != AST_NULL) {
+
+#if BUILD_DEBUG
         ast_print_tree(ctx, decl, 0, true);
         printf("\n");
+#endif
+
+        if (decl != AST_POISON) {
+            NameAddResult ns_add_res = namespace_add_name(ns, file, decl);
+            if (ns_add_res.redeclared) {
+                Message msg = {
+                    .file = file,
+                    .offset = decl->pos,
+                    .severity = Severity_Error,
+                    .type = Message_NameConflict,
+                    .existing_name = ns_add_res.old_name,
+                };
+                compiler_add_message(ctx, msg);
+            } else {
+                // TODO: analysis
+            }
+        }
     }
     parser_state_deinit(&state);
 
@@ -65,4 +91,11 @@ cleanup:
         platform_file_close(handle);
     }
     return file;
+}
+
+internal Namespace *
+compiler_load_module(Compilation *ctx, char *path) {
+    Namespace *ns = namespace_init();
+    compiler_load_file(ctx, ns, path);
+    return ns;
 }

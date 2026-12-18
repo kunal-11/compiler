@@ -1,12 +1,16 @@
 #include "std.h"
 #include "platform.h"
 #include "string_pool.h"
+#include "type_pool.h"
 #include "lexer.h"
+#include "ast.h"
 
 typedef struct {
     Arena arena;
     Buffer contents;
 } File;
+
+#include "namespace.h"
 
 typedef enum {
     Message_UnexpectedToken,
@@ -16,6 +20,8 @@ typedef enum {
 
     Message_UnexpectedOp,
     Message_ExpectedExpr,
+
+    Message_NameConflict,
 } MessageType;
 
 typedef enum {
@@ -32,6 +38,7 @@ typedef struct {
     MessageType type;
     union {
         TokenType expected_token;
+        Name *existing_name;
     };
 } Message;
 
@@ -39,7 +46,8 @@ typedef struct {
     Arena arena;
     StringPool string_pool;
 
-    ArrayList messages;
+    GrowList messages;
+    u32 message_count;
 } Compilation;
 
 internal Compilation *
@@ -48,8 +56,12 @@ compiler_init(void);
 internal void
 compiler_add_message(Compilation *ctx, Message msg);
 
-internal File *
-compiler_load_file(Compilation *ctx, char *path);
+internal Namespace *
+compiler_load_module(Compilation *ctx, char *path);
 
 #include "parser.h"
+#include "analysis.h"
+
+#if BUILD_DEBUG
 #include "debug_printer.h"
+#endif

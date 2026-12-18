@@ -13,10 +13,11 @@ typedef struct {
 // strings are not copied into pools storage
 // copy them to arena if file buffers are unloaded
 typedef struct {
-    StringId *buckets;
-    u32 bucket_count; // assume pow 2
+    GrowList buckets;
+    GrowList strings;
 
-    ArrayList strings;
+    u32 bucket_count; // keep pow 2
+    u32 string_count;
 } StringPool;
 
 #define STRING_POOL_LOAD_FACTOR 1.0f
