@@ -6,7 +6,7 @@ global_variable char *test_file = "testdata/mod1/test.pnx";
 int
 main(void) {
     Compilation *ctx = compiler_init();
-    compiler_load_module(ctx, test_file);
+    compiler_load_file(ctx, test_file);
     return 0;
 }
 

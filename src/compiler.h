@@ -10,7 +10,30 @@ typedef struct {
     Buffer contents;
 } File;
 
-#include "namespace.h"
+typedef struct {
+    u32 id;
+} ItemId;
+
+typedef enum {
+    ItemType_Invalid,
+
+    ItemType_ConstDecl,
+    ItemType_VarDecl,
+} ItemType;
+
+typedef struct {
+    StringId name;
+    AstNode *type;
+    AstNode *value;
+} DeclItem;
+
+typedef struct {
+    File *file;
+    ItemType type;
+    union {
+        DeclItem decl;
+    };
+} Item;
 
 typedef enum {
     Message_UnexpectedToken,
@@ -38,13 +61,16 @@ typedef struct {
     MessageType type;
     union {
         TokenType expected_token;
-        Name *existing_name;
+        ItemId existing_name;
     };
 } Message;
 
 typedef struct {
     Arena arena;
     StringPool string_pool;
+
+    GrowList items;
+    u32 item_count;
 
     GrowList messages;
     u32 message_count;
@@ -56,8 +82,8 @@ compiler_init(void);
 internal void
 compiler_add_message(Compilation *ctx, Message msg);
 
-internal Namespace *
-compiler_load_module(Compilation *ctx, char *path);
+internal File *
+compiler_load_file(Compilation *ctx, char *path);
 
 #include "parser.h"
 #include "analysis.h"

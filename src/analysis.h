@@ -1,4 +1,3 @@
-
 // eval value
 typedef enum {
     EvalValue_Pending,
@@ -35,7 +34,6 @@ typedef struct EvalValue {
 typedef struct {
     Compilation *ctx;
     File *file;
-    Namespace *ns;
 } EvalState;
 
 internal EvalValue

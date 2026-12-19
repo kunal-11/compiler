@@ -5,7 +5,6 @@
 #include "type_pool.c"
 #include "lexer.c"
 #include "parser.c"
-#include "namespace.c"
 
 #if BUILD_DEBUG
 #include "debug_printer.c"
@@ -28,8 +27,16 @@ compiler_add_message(Compilation *ctx, Message msg) {
     ctx->message_count += 1;
 }
 
+internal ItemId
+compiler_add_item(Compilation *ctx, Item item) {
+    ItemId result = {.id = ctx->item_count};
+    grow_list_set(&ctx->items, ctx->item_count, &item);
+    ctx->item_count += 1;
+    return result;
+}
+
 internal File *
-compiler_load_file(Compilation *ctx, Namespace *ns, char *path) {
+compiler_load_file(Compilation *ctx, char *path) {
     File *file = 0;
     PlatformFile *handle = 0;
     if (platform_file_open(path, &handle) != FileError_Success) {
@@ -60,28 +67,41 @@ compiler_load_file(Compilation *ctx, Namespace *ns, char *path) {
     };
 
     ParserState state = parser_state_init(ctx, file);
-    AstNode *decl;
-    while ((decl = parser_parse_toplevel(&state)) != AST_NULL) {
+    AstNode *node;
+    while ((node = parser_parse_toplevel(&state)) != AST_NULL) {
 
 #if BUILD_DEBUG
-        ast_print_tree(ctx, decl, 0, true);
+        ast_print_tree(ctx, node, 0, true);
         printf("\n");
 #endif
 
-        if (decl != AST_POISON) {
-            NameAddResult ns_add_res = namespace_add_name(ns, file, decl);
-            if (ns_add_res.redeclared) {
-                Message msg = {
-                    .file = file,
-                    .offset = decl->pos,
-                    .severity = Severity_Error,
-                    .type = Message_NameConflict,
-                    .existing_name = ns_add_res.old_name,
-                };
-                compiler_add_message(ctx, msg);
-            } else {
-                // TODO: analysis
+        if (node != AST_POISON) {
+            ItemType type;
+            switch (node->type) {
+                case Ast_ConstDecl: {
+                    type = ItemType_ConstDecl;
+                } break;
+
+                case Ast_VarDecl: {
+                    type = ItemType_VarDecl;
+                } break;
+
+                default: {
+                    type = ItemType_Invalid;
+                    debug_assert(false, STR_LIT("parser: unsupported item type"));
+                } break;
             }
+            Item item = {
+                .file = file,
+                .type = type,
+                .decl =
+                    {
+                        .name = node->decl.name,
+                        .type = node->decl.type,
+                        .value = node->decl.value,
+                    },
+            };
+            compiler_add_item(ctx, item);
         }
     }
     parser_state_deinit(&state);
@@ -91,11 +111,4 @@ cleanup:
         platform_file_close(handle);
     }
     return file;
-}
-
-internal Namespace *
-compiler_load_module(Compilation *ctx, char *path) {
-    Namespace *ns = namespace_init();
-    compiler_load_file(ctx, ns, path);
-    return ns;
 }
